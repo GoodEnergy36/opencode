@@ -1476,7 +1476,22 @@ NOTE: At any point in time through this workflow you should feel free to ask the
               instruction.system().pipe(Effect.orDie),
               MessageV2.toModelMessagesEffect(msgs, model),
             ])
-            const system = [...env, ...(skills ? [skills] : []), ...instructions]
+            const system = [...env, ...instructions]
+
+            if (skills) {
+              const lastUserIdx = modelMsgs.findLastIndex((m) => m.role === "user")
+              if (lastUserIdx >= 0) {
+                const msg = modelMsgs[lastUserIdx]
+                const existingContent =
+                  typeof msg.content === "string"
+                    ? [{ type: "text" as const, text: msg.content }]
+                    : [...msg.content]
+                modelMsgs[lastUserIdx] = {
+                  ...msg,
+                  content: [{ type: "text" as const, text: skills }, ...existingContent],
+                } as (typeof modelMsgs)[number]
+              }
+            }
             const format = lastUser.format ?? { type: "text" as const }
             if (format.type === "json_schema") system.push(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
             const result = yield* handle.process({

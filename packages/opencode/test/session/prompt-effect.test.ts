@@ -1,6 +1,6 @@
 import { NodeFileSystem } from "@effect/platform-node"
 import { FetchHttpClient } from "effect/unstable/http"
-import { expect } from "bun:test"
+import { describe, expect } from "bun:test"
 import { Cause, Effect, Exit, Fiber, Layer } from "effect"
 import path from "path"
 import { Agent as AgentSvc } from "../../src/agent/agent"
@@ -1520,3 +1520,135 @@ it.live(
     ),
   30_000,
 )
+
+// Sliding skills context
+
+describe("sliding skills context", () => {
+  it.live("skills appear in last user message", () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ dir, llm }) {
+        const SKILL_MARKER = "SLIDING_SKILL_UNIQUE_MARKER_xyz987"
+        yield* Effect.promise(() =>
+          Bun.write(
+            path.join(dir, "SKILL.md"),
+            `---\nname: test-skill\ndescription: ${SKILL_MARKER}\n---\nTest skill content.\n`,
+          ),
+        )
+
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({ title: "Skills In User Msg" })
+
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "hello" }],
+        })
+
+        yield* llm.text("done")
+        yield* prompt.loop({ sessionID: chat.id })
+
+        const inputs = yield* llm.inputs
+        const realInputs = inputs.filter((b) => !JSON.stringify(b).includes("Generate a title"))
+        const lastBody = realInputs.at(-1)!
+        const messages = lastBody.messages as Array<{ role: string; content: unknown }>
+        const lastUserIdx = messages.findLastIndex((m) => m.role === "user")
+        const lastUserContent = JSON.stringify(messages[lastUserIdx]?.content)
+        expect(lastUserContent).toContain(SKILL_MARKER)
+      }),
+      { git: true, config: (url) => ({ ...providerCfg(url), skills: { paths: ["."] } }) },
+    ),
+  )
+
+  it.live("skills are not in system prompt", () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ dir, llm }) {
+        const SKILL_MARKER = "SLIDING_SKILL_UNIQUE_MARKER_xyz987"
+        yield* Effect.promise(() =>
+          Bun.write(
+            path.join(dir, "SKILL.md"),
+            `---\nname: test-skill\ndescription: ${SKILL_MARKER}\n---\nTest skill content.\n`,
+          ),
+        )
+
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({ title: "Skills Not In System" })
+
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "hello" }],
+        })
+
+        yield* llm.text("done")
+        yield* prompt.loop({ sessionID: chat.id })
+
+        const inputs = yield* llm.inputs
+        const realInputs = inputs.filter((b) => !JSON.stringify(b).includes("Generate a title"))
+        const lastBody = realInputs.at(-1)!
+        const systemStr = lastBody.system != null ? JSON.stringify(lastBody.system) : ""
+        expect(systemStr).not.toContain(SKILL_MARKER)
+      }),
+      { git: true, config: (url) => ({ ...providerCfg(url), skills: { paths: ["."] } }) },
+    ),
+  )
+
+  it.live("prior user messages do not contain skills", () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ dir, llm }) {
+        const SKILL_MARKER = "SLIDING_SKILL_UNIQUE_MARKER_xyz987"
+        yield* Effect.promise(() =>
+          Bun.write(
+            path.join(dir, "SKILL.md"),
+            `---\nname: test-skill\ndescription: ${SKILL_MARKER}\n---\nTest skill content.\n`,
+          ),
+        )
+
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({ title: "Skills Prior Msgs Clean" })
+
+        // First turn
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "first question" }],
+        })
+        yield* llm.text("first answer")
+        yield* prompt.loop({ sessionID: chat.id })
+
+        // Second turn
+        yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "build",
+          noReply: true,
+          parts: [{ type: "text", text: "second question" }],
+        })
+        yield* llm.text("second answer")
+        yield* prompt.loop({ sessionID: chat.id })
+
+        const inputs = yield* llm.inputs
+        const realInputs = inputs.filter((b) => !JSON.stringify(b).includes("Generate a title"))
+        // The last real input is the second-turn request, which has both user messages
+        const lastBody = realInputs.at(-1)!
+        const messages = lastBody.messages as Array<{ role: string; content: unknown }>
+        const userMsgs = messages.filter((m) => m.role === "user")
+        expect(userMsgs.length).toBeGreaterThanOrEqual(2)
+        const lastUserIdx = messages.findLastIndex((m) => m.role === "user")
+        // Last user message should contain the skill marker
+        expect(JSON.stringify(messages[lastUserIdx]?.content)).toContain(SKILL_MARKER)
+        // All prior user messages should NOT contain the skill marker
+        for (let i = 0; i < lastUserIdx; i++) {
+          if (messages[i].role === "user") {
+            expect(JSON.stringify(messages[i].content)).not.toContain(SKILL_MARKER)
+          }
+        }
+      }),
+      { git: true, config: (url) => ({ ...providerCfg(url), skills: { paths: ["."] } }) },
+    ),
+  )
+})
